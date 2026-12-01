@@ -1,6 +1,6 @@
 # CIS 285 Final Project
 
-**Student:** Sadek Dakhlallah (`<uniqname>`)
+**Student:** Sadek Dakhlallah (`sadekd`)
 **Feature:** F1 Close a group. A **Close group / Reopen group** button. While a group
 is closed, the server rejects new, edited and deleted expenses, and every group page
 shows a **Closed** banner.

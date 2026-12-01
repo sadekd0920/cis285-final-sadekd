@@ -6,7 +6,7 @@ Codespace (Node 24 + PostgreSQL 17).
 
 | # | Step | Key prompt (summary) | What the AI produced | What I checked or changed |
 |---|---|---|---|---|
-| 1 | Setup | Pasted the full assignment, then "help me do it". | Cloned the template, made the branch `feature/<uniqname>-final`, picked F1 (smallest DB change, and the easiest to show a rejected input). | Confirmed the feature choice. |
+| 1 | Setup | Pasted the full assignment, then "help me do it". | Cloned the template, made the branch `feature/sadekd-final`, picked F1 (smallest DB change, and the easiest to show a rejected input). | Confirmed the feature choice. |
 | 2 | Part A | "Read prisma/schema.prisma and write a PlantUML class diagram of all models, enums and relationships." / "Read src/app, src/trpc/routers and src/lib and write a PlantUML component diagram of the layers and who calls whom." | `design/final/data-model.puml`, `design/final/architecture.puml`. | Previewed both with the PlantUML extension. The AI noted that `Activity.expenseId` and `RecurringExpenseLink.groupId` are plain strings, not relations. |
 | 3 | Part A | "Trace 'add an expense' from the React form to the database, naming the actual files." | Section 1 of `docs/final/feature-plan.md`: a 7-step trace from `create/page.tsx` through `create.procedure.ts` and `createExpense()` to the inserted rows. | Checked each file name against the code. |
 | 4 | Part B | "Plan F1 Close a group with the given outline: affected files, FR-01..FR-05 in Given/When/Then, one NFR, design, sequence diagram." | Sections 2-4 of the plan and `design/final/sequence.puml`. | The AI found that recurring expenses are auto-created when a group is read, and added "pause recurring expenses while closed" to the design. |
