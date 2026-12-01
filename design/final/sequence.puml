@@ -1,0 +1,48 @@
+@startuml sequence
+title F1 Close a group - close, then a rejected expense
+
+actor User
+participant "GroupClosureButton\n(edit/group-closure-button.tsx)" as Btn
+participant "tRPC client\n(src/trpc/client.tsx)" as Client
+participant "groups.close\n(close.procedure.ts)" as CloseProc
+participant "api.ts\ncloseGroup()" as Api
+participant "group-closure.ts\nassertGroupOpen()" as Rule
+participant "Prisma client" as Prisma
+database PostgreSQL as DB
+participant "ClosedGroupNotice\n(closed-group-notice.tsx)" as Banner
+participant "CreateExpenseForm\n(create-expense-form.tsx)" as Form
+participant "groups.expenses.create\n(create.procedure.ts)" as CreateProc
+
+== Close the group ==
+User -> Btn : click "Close group"
+Btn -> Client : groups.close.mutate({ groupId, participantId })
+Client -> CloseProc : POST /api/trpc/groups.close
+CloseProc -> CloseProc : zod: groupId string min(1),\nparticipantId optional
+CloseProc -> Api : closeGroup(groupId)
+Api -> Prisma : group.updateMany(\n where { id, closedAt: null },\n data { closedAt: now })
+Prisma -> DB : UPDATE "Group" SET "closedAt" = now()\nWHERE id = $1 AND "closedAt" IS NULL
+DB --> Prisma : count = 1
+Prisma --> Api : { count: 1 }
+Api --> CloseProc : ok
+CloseProc --> Client : {}
+Client -> Client : utils.groups.invalidate()
+Client -> Banner : groups.get refetch -> group.closedAt set
+Banner --> User : "Closed" banner + "Reopen group"
+
+== Try to add an expense while closed ==
+User -> Form : submit new expense
+Form -> Client : groups.expenses.create.mutate(...)
+Client -> CreateProc : POST /api/trpc/groups.expenses.create
+CreateProc -> CreateProc : zod: expenseFormSchema
+CreateProc -> Api : createExpense(values, groupId)
+Api -> Prisma : group.findUnique({ id })
+Prisma -> DB : SELECT ... FROM "Group"
+DB --> Prisma : group (closedAt != null)
+Api -> Rule : assertGroupOpen(group)
+Rule --> Api : throws TRPCError FORBIDDEN\n"This group is closed..."
+Api --> CreateProc : error (no expense row written)
+CreateProc --> Client : 403 FORBIDDEN
+Client --> Form : mutation rejects
+Form --> User : destructive toast "Group is closed"
+
+@enduml

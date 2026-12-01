@@ -1,3 +1,35 @@
+# CIS 285 Final Project
+
+**Student:** Sadek Dakhlallah (`sadekd`)
+**Feature:** F1 Close a group. A **Close group / Reopen group** button. While a group
+is closed, the server rejects new, edited and deleted expenses, and every group page
+shows a **Closed** banner.
+
+### How to try it
+
+1. Create a Codespace on `main`, wait for setup to finish, and open port **3000**.
+2. Go to **`/groups/final-demo`**. The demo group "Final demo trip" (Alice, Bob,
+   Carol, 4 expenses) is seeded **closed**, so the red **Closed** banner shows.
+3. Click **+** (Create expense), enter a title and amount, and click **Create**. The
+   server rejects it and a "Group is closed" toast appears.
+4. Click **Reopen group** in the banner and create the expense again. It saves.
+5. Open the **Settings** tab and click **Close group** to close it again.
+6. Run `npm test` and `npm run check-types`. To reset the demo, run `npm run seed:demo`.
+
+### Links
+
+- Feature plan, with requirements, design and test results: [docs/final/feature-plan.md](docs/final/feature-plan.md)
+- Diagrams: [architecture](design/final/architecture.puml), [data model](design/final/data-model.puml), [sequence](design/final/sequence.puml)
+- AI log: [AI_LOG.md](AI_LOG.md)
+- Pull request: [sadekd0920/cis285-final-sadekd#1](https://github.com/sadekd0920/cis285-final-sadekd/pull/1)
+
+### Credit
+
+This project is built on [Spliit](https://github.com/spliit-app/spliit) by Sebastien
+Castiel and contributors, used under the MIT License (see [LICENSE](LICENSE)).
+
+---
+
 # CIS 285 Final Project Starter (Spliit)
 
 This repository is the **starter template** for the CIS 285 Software Engineering Tools final project at the University of Michigan–Dearborn. It contains [Spliit](https://github.com/spliit-app/spliit) (MIT License, by Sebastien Castiel and contributors), copied from upstream commit [`f293974`](https://github.com/spliit-app/spliit/commit/f293974bb3f0da063c1ced76a4abeb48eddee1e3) (Nov 12, 2026), plus a dev container set up for GitHub Codespaces.
