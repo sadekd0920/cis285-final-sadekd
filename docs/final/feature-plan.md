@@ -199,4 +199,16 @@ testable and is anything missing?" and record its suggestions and what you chang
 
 ## 6. Test results
 
-_Filled in after implementation._
+Run on 2026-12-01 with Node 24 and PostgreSQL 17: `npm test` gave **46 suites,
+538 tests passed, 0 failed** (Spliit runs every test twice, once in
+America/Los_Angeles and once in Pacific/Auckland). `npm run check-types` passed.
+New tests: `src/lib/group-closure.test.ts` (6) and `src/lib/api-group-closure.test.ts` (8).
+
+| Requirement | How it was tested | Result |
+|---|---|---|
+| FR-01 Close a group | Unit: `closeGroup / reopenGroup > closes an open group with a conditional update`. Manual: Settings tab -> **Close group** -> banner appears, button becomes **Reopen group**. | Pass |
+| FR-02 Closed banner | Manual: `/groups/final-demo` (seeded closed) shows the red **Closed** banner on Expenses, Create expense and Settings pages. | Pass |
+| FR-03 Server rejects expense changes | Unit: `rejects creating / editing / deleting an expense with FORBIDDEN and writes nothing` (3 tests); `assertGroupOpen > throws a FORBIDDEN tRPC error`. Manual: submitting a new expense on the closed group shows the "Group is closed" toast and no expense is added; a direct `groups.expenses.delete` call returns `403 FORBIDDEN`. | Pass |
+| FR-04 Reopen a group | Unit: `reopens a closed group by clearing closedAt`; `expense writes on an open group > still creates the expense`. Manual: **Reopen group** in the banner -> banner disappears and the same expense saves. | Pass |
+| FR-05 Input validation | Unit: `rejects closing an already closed group with CONFLICT`, `rejects an unknown group with NOT_FOUND`, `closureConflictError` tests. Manual API calls: empty `groupId` -> `400 BAD_REQUEST` (zod), unknown id -> `404 NOT_FOUND`, already closed -> `409 CONFLICT`. | Pass |
+| NFR-01 No regressions | All 44 pre-existing suites still pass; `check-types` passes; open groups create expenses as before. | Pass |
