@@ -21,7 +21,7 @@ shows a **Closed** banner.
 - Feature plan, with requirements, design and test results: [docs/final/feature-plan.md](docs/final/feature-plan.md)
 - Diagrams: [architecture](design/final/architecture.puml), [data model](design/final/data-model.puml), [sequence](design/final/sequence.puml)
 - AI log: [AI_LOG.md](AI_LOG.md)
-- Pull request: `<paste PR link here>`
+- Pull request: [sadekd0920/cis285-final-sadekd#1](https://github.com/sadekd0920/cis285-final-sadekd/pull/1)
 
 ### Credit
 
