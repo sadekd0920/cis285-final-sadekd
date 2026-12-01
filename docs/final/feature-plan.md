@@ -1,0 +1,202 @@
+# Feature plan: F1 Close a group
+
+Once a trip or shared flat is settled, a group should be "frozen" so nobody changes
+the numbers by accident. This feature adds a **Close group / Reopen group** button.
+While a group is closed, the server rejects new, edited and deleted expenses, and
+every group page shows a **Closed** banner.
+
+## 1. Existing system (Part A)
+
+### Architecture (`design/final/architecture.puml`)
+
+Spliit is one Next.js (App Router) application. The browser runs React client
+components from `src/app/` and shared UI from `src/components/` (shadcn/ui in
+`src/components/ui/`). Components never talk to the database: they call the tRPC
+React client (`src/trpc/client.tsx`), which sends batched HTTP requests to a single
+route handler, `src/app/api/trpc/[trpc]/route.ts`. That handler dispatches to the
+`appRouter` (`src/trpc/routers/_app.ts`), which is split into `groups` (with nested
+`expenses`, `balances`, `stats` and `activities` routers) and `categories`. Each
+procedure is one `*.procedure.ts` file built from `baseProcedure` in
+`src/trpc/init.ts`; it validates its input with zod (often re-using
+`src/lib/schemas.ts`) and then calls a function in `src/lib/api.ts`, or pure helpers
+such as `balances.ts` and `totals.ts`. `api.ts` is the only data-access layer: it uses
+the Prisma client from `src/lib/prisma.ts` (Prisma 7 with the `pg` driver adapter),
+which is generated into `src/generated/prisma` from `prisma/schema.prisma` and talks
+to PostgreSQL. The other API routes (`cron`, `health`, `s3-upload`) also go through
+`api.ts`.
+
+### Data model (`design/final/data-model.puml`)
+
+A **Group** is the root aggregate: it owns many **Participant**s, **Expense**s and
+**Activity** rows, all deleted in cascade with the group. Every Expense is paid by
+exactly one Participant (`paidById`) and is split between one or more participants
+through the join table **ExpensePaidFor** (composite key `expenseId + participantId`,
+with `shares`). An Expense optionally belongs to one **Category** (id `0` is the
+default "General"), may have many **ExpenseDocument** images (receipts), and, if it
+recurs, has at most one **RecurringExpenseLink** that schedules the next occurrence.
+Three enums constrain values: **SplitMode** (how shares are interpreted),
+**RecurrenceRule** (NONE/DAILY/WEEKLY/MONTHLY/YEARLY) and **ActivityType** (what an
+Activity row records). Amounts are stored as integers in minor units (cents).
+`Activity.participantId/expenseId` and `RecurringExpenseLink.groupId` are plain
+strings, not foreign keys.
+
+### Request trace: "add an expense"
+
+1. **Page** - `src/app/groups/[groupId]/expenses/create/page.tsx` (server component)
+   renders `CreateExpenseForm` (`.../expenses/create-expense-form.tsx`).
+2. **Form** - `CreateExpenseForm` loads the group and categories with
+   `trpc.groups.get` / `trpc.categories.list`, then renders `ExpenseForm`
+   (`.../expenses/expense-form.tsx`). That form uses `react-hook-form` with
+   `zodResolver(expenseFormSchema)` from `src/lib/schemas.ts`, so the input is
+   validated in the browser first. On submit it converts amounts to minor units and
+   calls `onSubmit`.
+3. **tRPC client** - `onSubmit` calls
+   `trpc.groups.expenses.create.useMutation().mutateAsync({ groupId, expenseFormValues, participantId, expenseId })`.
+   `src/trpc/client.tsx` serialises it with superjson and POSTs to
+   `/api/trpc/groups.expenses.create` (`httpBatchLink`).
+4. **Route** - `src/app/api/trpc/[trpc]/route.ts` runs `fetchRequestHandler` with
+   `appRouter` -> `groupsRouter` (`src/trpc/routers/groups/index.ts`) ->
+   `groupExpensesRouter` (`.../groups/expenses/index.ts`).
+5. **Procedure + server validation** -
+   `src/trpc/routers/groups/expenses/create.procedure.ts` validates the input again
+   on the server with `z.object({ groupId, expenseFormValues: expenseFormSchema, participantId?, expenseId? })`
+   and calls `createExpense()`.
+6. **Business logic** - `createExpense()` in `src/lib/api.ts` loads the group
+   (`getGroup`), checks that the payer and every `paidFor` participant belong to it,
+   writes a `CREATE_EXPENSE` row with `logActivity()`, and calls
+   `prisma.expense.create()` with nested `paidFor.createMany`, `documents.createMany`
+   and, for recurring expenses, `recurringExpenseLink.create`.
+7. **Database** - the Prisma client (`src/lib/prisma.ts`) inserts rows into
+   `Activity`, `Expense`, `ExpensePaidFor` (and `ExpenseDocument`,
+   `RecurringExpenseLink`) in PostgreSQL. The mutation returns `{ expenseId }`; the
+   form invalidates the `groups.expenses` and `groups.stats` queries and navigates
+   back to `/groups/[groupId]`.
+
+## 2. Existing code I will change
+
+| File | What it does today |
+|---|---|
+| `prisma/schema.prisma` | Defines all models; I add `Group.closedAt`. |
+| `prisma/migrations/20261201000000_add_group_closed_at/` (new) | New migration that adds the column. |
+| `src/lib/api.ts` | All database access; `createExpense`, `updateExpense`, `deleteExpense` get a closed-group guard, `createRecurringExpenses` skips closed groups, and new `closeGroup` / `reopenGroup` are added. |
+| `src/lib/group-closure.ts` (new) | Pure rules: `isGroupClosed`, `assertGroupOpen`, `groupClosedError`. |
+| `src/trpc/routers/groups/index.ts` | Registers the group procedures; I add `close` and `reopen`. |
+| `src/trpc/routers/groups/close.procedure.ts`, `reopen.procedure.ts` (new) | The two new mutations. |
+| `src/trpc/routers/groups/expenses/{create,update,delete}.procedure.ts` | Expense mutations. Not edited: they already go through `api.ts`, where the guard lives. |
+| `src/app/groups/[groupId]/layout.client.tsx` | Wraps every group page with header and notices; I add the Closed banner. |
+| `src/app/groups/[groupId]/closed-group-notice.tsx` (new) | The "Closed" banner with a Reopen button (modelled on `delete-group-notice.tsx`). |
+| `src/app/groups/[groupId]/edit/edit-group.tsx` | Group settings page; I add the Close/Reopen card. |
+| `src/app/groups/[groupId]/edit/group-closure-button.tsx` (new) | Close/Reopen button. |
+| `src/app/groups/[groupId]/expenses/create-expense-form.tsx`, `edit-expense-form.tsx` | Call the expense mutations; I show a toast when the server rejects them. |
+| `messages/en-US.json` | UI strings; new `ClosedGroup` section. |
+| `src/scripts/seed-demo.ts` (new), `package.json` | `npm run seed:demo` creates the `final-demo` group. |
+
+## 3. Requirements
+
+**FR-01 Close a group.**
+Given an open group, when a user clicks **Close group** on the group settings page,
+then `Group.closedAt` is set to the current time and the button changes to
+**Reopen group**.
+
+**FR-02 Closed banner.**
+Given a closed group, when any page under `/groups/[groupId]` (expenses, balances,
+stats, activity, settings) is opened, then a red **Closed** banner is shown with the
+close date and a **Reopen group** button.
+
+**FR-03 Server rejects expense changes.**
+Given a closed group, when any client calls `groups.expenses.create`, `update` or
+`delete` (through the UI or directly), then the server responds with a `FORBIDDEN`
+tRPC error, no `Expense`/`Activity` row is written or removed, and the UI shows a
+"This group is closed" toast.
+
+**FR-04 Reopen a group.**
+Given a closed group, when a user clicks **Reopen group**, then `closedAt` becomes
+`null`, the banner disappears and expenses can again be created, edited and deleted.
+
+**FR-05 Input validation.**
+Given a `groups.close` / `groups.reopen` call, when `groupId` is empty, unknown, or
+the group is already in the requested state, then the server rejects it
+(`BAD_REQUEST`, `NOT_FOUND` or `CONFLICT`) and nothing changes.
+
+**NFR-01 No regressions.** All existing Jest tests (`npm test`) and the type check
+(`npm run check-types`) still pass, and open groups (every existing group, since the
+column defaults to `NULL`) behave exactly as before.
+
+**Out of scope.** Per-user permissions (anyone with the group link can close or
+reopen it, as with every other Spliit setting); blocking edits to the group's
+name/participants while closed; new `ActivityType` values for close/reopen; translating
+the new strings into the other 30+ locales (they fall back to English). Recurring
+expenses are paused while closed and the missed occurrences are created after the
+group is reopened.
+
+## 4. Design
+
+**Database.** Add a nullable timestamp to `Group`:
+
+```prisma
+model Group {
+  ...
+  closedAt DateTime?   // null = open
+}
+```
+
+Migration `20261201000000_add_group_closed_at`:
+`ALTER TABLE "Group" ADD COLUMN "closedAt" TIMESTAMP(3);`. A timestamp (rather than a
+boolean) also tells the banner *when* the group was closed. Existing rows get `NULL`
+(open), so the migration is safe on existing data.
+
+**API.**
+
+| Procedure | Input (zod) | Behaviour |
+|---|---|---|
+| `groups.close` (new) | `{ groupId: z.string().min(1), participantId: z.string().optional() }` | `closeGroup()`: a single conditional `updateMany({ where: { id, closedAt: null } })`, so two concurrent clicks cannot both succeed; `NOT_FOUND` if the group does not exist, `CONFLICT` if already closed. |
+| `groups.reopen` (new) | same | `reopenGroup()`: `updateMany({ where: { id, closedAt: { not: null } } })`; `NOT_FOUND` / `CONFLICT` likewise. |
+| `groups.expenses.create` / `update` / `delete` (behaviour changed) | unchanged | `createExpense`, `updateExpense`, `deleteExpense` load the group and call `assertGroupOpen(group)`, which throws `TRPCError({ code: 'FORBIDDEN' })` before anything is written. |
+| `groups.get` (unchanged) | - | Already returns the whole `Group` row, so `closedAt` reaches the client with no change. |
+
+The rule lives in one pure module, `src/lib/group-closure.ts`, so it is unit-tested
+without a database and shared by every write path (including the receipt-scan flow,
+which also calls `createExpense`).
+
+**UI.**
+
+* Every group page: `ClosedGroupNotice` (red card, title "Closed", text "This group
+  was closed on {date}. Expenses can no longer be added, edited or deleted.",
+  button **Reopen group**) under the header, rendered by `layout.client.tsx`.
+* Settings page (`/groups/[groupId]/edit`): a "Close group" card above the group form,
+  with a **Close group** / **Reopen group** button.
+* Expense create/edit pages: when the mutation fails, a destructive toast shows the
+  server's message, so the rejection is visible.
+
+```
++------------------------------------------------------+
+| Final demo trip                     [Expenses|...]   |
++------------------------------------------------------+
+| ! Closed                                             |
+|   This group was closed on December 1, 2026.         |
+|   Expenses can no longer be added, edited or deleted.|
+|   [ Reopen group ]                                   |
++------------------------------------------------------+
+| Expenses ...                                         |
+```
+
+**Sequence diagram.** `design/final/sequence.puml` shows closing a group
+(button -> `groups.close` -> `closeGroup` -> `UPDATE "Group"`), then a rejected
+`groups.expenses.create` (-> `createExpense` -> `assertGroupOpen` throws
+`FORBIDDEN` -> toast).
+
+**Demo data.** `npm run seed:demo` (`src/scripts/seed-demo.ts`, using `pg` like
+`perf/seed.ts` because the generated Prisma client is ESM-only) deletes and recreates
+group `final-demo` ("Final demo trip", participants Alice, Bob and Carol, four
+expenses) and sets it **closed**, so `/groups/final-demo` shows the banner
+straight away. Running it twice gives the same result.
+
+## 5. AI review
+
+_To fill in: paste this plan into a second AI (for example ChatGPT) with the prompt
+"Review this feature plan for a Next.js/tRPC/Prisma app. Are the requirements
+testable and is anything missing?" and record its suggestions and what you changed._
+
+## 6. Test results
+
+_Filled in after implementation._

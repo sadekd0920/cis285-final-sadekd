@@ -1,0 +1,64 @@
+@startuml architecture
+title Spliit - existing architecture (component view)
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+actor User
+
+node "Browser" {
+  component "React UI\n(client components, 'use client')" as ReactUI
+  component "tRPC React client\nsrc/trpc/client.tsx\n(@tanstack/react-query + superjson)" as TrpcClient
+}
+
+node "Next.js server (App Router)" {
+  package "Pages & components\nsrc/app/, src/components/" {
+    component "Group pages\nsrc/app/groups/[groupId]/\n(layout, expenses, balances,\nstats, activity, edit, information)" as GroupPages
+    component "Expense form\nsrc/app/groups/[groupId]/expenses/\nexpense-form.tsx, create-/edit-expense-form.tsx" as ExpenseForm
+    component "Shared UI\nsrc/components/\n(group-form, ui/* shadcn)" as SharedUI
+  }
+
+  component "tRPC HTTP handler\nsrc/app/api/trpc/[trpc]/route.ts" as TrpcRoute
+  component "Cron / health / S3 API routes\nsrc/app/api/cron, health, s3-upload" as OtherRoutes
+
+  package "tRPC API layer\nsrc/trpc/" {
+    component "init.ts\n(baseProcedure, createTRPCRouter)" as TrpcInit
+    component "routers/_app.ts\n(appRouter)" as AppRouter
+    component "routers/groups/*\n(get, getDetails, list, create, update,\ndelete, restore)\n+ expenses/*, balances/*, stats/*, activities/*" as GroupsRouter
+    component "routers/categories/*\n(list)" as CategoriesRouter
+  }
+
+  package "Shared logic\nsrc/lib/" {
+    component "schemas.ts\n(zod: expenseFormSchema,\ngroupFormSchema)" as Schemas
+    component "api.ts\n(createExpense, updateExpense,\ndeleteExpense, getGroup,\nupdateGroup, logActivity ...)" as Api
+    component "balances.ts, totals.ts,\nshares.ts, recurrence.ts,\ncurrency.ts, utils.ts" as Domain
+    component "prisma.ts\n(PrismaClient + PrismaPg adapter)" as PrismaLib
+  }
+
+  component "Generated Prisma client\nsrc/generated/prisma\n(from prisma/schema.prisma)" as PrismaClient
+}
+
+database "PostgreSQL\n(tables from prisma/migrations/)" as DB
+
+User --> ReactUI : clicks / types
+ReactUI --> TrpcClient : useQuery / useMutation
+ReactUI ..> GroupPages : rendered by
+GroupPages --> ExpenseForm
+GroupPages --> SharedUI
+ExpenseForm --> Schemas : client-side zod validation\n(react-hook-form resolver)
+TrpcClient --> TrpcRoute : HTTP POST/GET /api/trpc/*\n(JSON, superjson)
+TrpcRoute --> AppRouter
+AppRouter --> GroupsRouter
+AppRouter --> CategoriesRouter
+GroupsRouter ..> TrpcInit : built with
+GroupsRouter --> Schemas : .input(z.object(...))\nserver-side validation
+GroupsRouter --> Api : calls
+GroupsRouter --> Domain : balances / stats
+CategoriesRouter --> Api
+OtherRoutes --> Api
+Api --> Domain
+Api --> PrismaLib
+PrismaLib --> PrismaClient
+PrismaClient --> DB : SQL over pg driver
+
+@enduml
