@@ -4,6 +4,7 @@ import {
   closureConflictError,
   GROUP_CLOSED_MESSAGE,
   isGroupClosed,
+  toGroupClosedError,
 } from './group-closure'
 
 describe('isGroupClosed', () => {
@@ -34,6 +35,21 @@ describe('assertGroupOpen', () => {
     expect(error).toBeInstanceOf(TRPCError)
     expect((error as TRPCError).code).toBe('FORBIDDEN')
     expect((error as TRPCError).message).toBe(GROUP_CLOSED_MESSAGE)
+  })
+})
+
+describe('toGroupClosedError', () => {
+  it('turns a GROUP_CLOSED database error into FORBIDDEN', () => {
+    const error = toGroupClosedError(
+      new Error('ERROR: GROUP_CLOSED: group g1 is closed'),
+    )
+    expect(error).toBeInstanceOf(TRPCError)
+    expect((error as TRPCError).code).toBe('FORBIDDEN')
+  })
+
+  it('passes any other error through unchanged', () => {
+    const original = new Error('connection refused')
+    expect(toGroupClosedError(original)).toBe(original)
   })
 })
 

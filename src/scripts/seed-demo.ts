@@ -68,8 +68,8 @@ async function main() {
     await client.query('BEGIN')
     await client.query('DELETE FROM "Group" WHERE id = $1', [GROUP_ID])
     await client.query(
-      `INSERT INTO "Group" (id, name, information, currency, "currencyCode", "closedAt")
-       VALUES ($1, $2, $3, '$', 'USD', now())`,
+      `INSERT INTO "Group" (id, name, information, currency, "currencyCode")
+       VALUES ($1, $2, $3, '$', 'USD')`,
       [
         GROUP_ID,
         'Final demo trip',
@@ -95,6 +95,11 @@ async function main() {
         )
       }
     }
+    // Close the group last: the database trigger rejects expenses added to a
+    // closed group, exactly like the app does.
+    await client.query('UPDATE "Group" SET "closedAt" = now() WHERE id = $1', [
+      GROUP_ID,
+    ])
     await client.query('COMMIT')
     console.log(
       `Seeded group "${GROUP_ID}" (closed) with ${participants.length} participants and ${expenses.length} expenses.`,

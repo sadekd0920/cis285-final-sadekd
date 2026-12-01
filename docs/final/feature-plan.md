@@ -77,7 +77,7 @@ strings, not foreign keys.
 | File | What it does today |
 |---|---|
 | `prisma/schema.prisma` | Defines all models; I add `Group.closedAt`. |
-| `prisma/migrations/20261201000000_add_group_closed_at/` (new) | New migration that adds the column. |
+| `prisma/migrations/20261201000000_add_group_closed_at/` (new) | New migration that adds the column and the closed-group trigger on `Expense`. |
 | `src/lib/api.ts` | All database access; `createExpense`, `updateExpense`, `deleteExpense` get a closed-group guard, `createRecurringExpenses` skips closed groups, and new `closeGroup` / `reopenGroup` are added. |
 | `src/lib/group-closure.ts` (new) | Pure rules: `isGroupClosed`, `assertGroupOpen`, `groupClosedError`. |
 | `src/trpc/routers/groups/index.ts` | Registers the group procedures; I add `close` and `reopen`. |
@@ -116,18 +116,30 @@ Given a closed group, when a user clicks **Reopen group**, then `closedAt` becom
 **FR-05 Input validation.**
 Given a `groups.close` / `groups.reopen` call, when `groupId` is empty, unknown, or
 the group is already in the requested state, then the server rejects it
-(`BAD_REQUEST`, `NOT_FOUND` or `CONFLICT`) and nothing changes.
+(`BAD_REQUEST`, `NOT_FOUND` or `CONFLICT`) and nothing changes. Given an expense
+update or delete whose `expenseId` belongs to a different group than `groupId`,
+then the server rejects it (`NOT_FOUND`) and nothing changes, so an open group's id
+cannot be used to change a closed group's expense. Closing, reopening and closing
+again in a row each succeed.
+
+**FR-06 No race with closing.**
+Given an expense create, update or delete that is in progress when the group is
+closed, then either the write finishes before the close (as if it came first) or
+it is rejected with `FORBIDDEN`. An expense is never written to a group after its
+close has committed.
 
 **NFR-01 No regressions.** All existing Jest tests (`npm test`) and the type check
 (`npm run check-types`) still pass, and open groups (every existing group, since the
 column defaults to `NULL`) behave exactly as before.
 
-**Out of scope.** Per-user permissions (anyone with the group link can close or
-reopen it, as with every other Spliit setting); blocking edits to the group's
+**Out of scope.** Per-user permissions. Spliit has no user accounts: anyone with a
+group's link can already rename it, change its participants or schedule its
+deletion, so anyone with the link can also close or reopen it. This is an
+intentional trade-off. Closing protects against *accidental* changes, not against
+a participant who deliberately reopens the group, and every close and reopen is
+visible in the banner. An owner role would need accounts first. Also out of scope: blocking edits to the group's
 name/participants while closed; new `ActivityType` values for close/reopen; translating
-the new strings into the other 30+ locales (they fall back to English). Recurring
-expenses are paused while closed and the missed occurrences are created after the
-group is reopened.
+the new strings into the other 30+ locales (they fall back to English).
 
 ## 4. Design
 
@@ -141,7 +153,7 @@ model Group {
 ```
 
 Migration `20261201000000_add_group_closed_at`:
-`ALTER TABLE "Group" ADD COLUMN "closedAt" TIMESTAMP(3);`. A timestamp (rather than a
+`ALTER TABLE "Group" ADD COLUMN "closedAt" TIMESTAMP(3);`, plus the trigger described under *Concurrency* below. A timestamp (rather than a
 boolean) also tells the banner *when* the group was closed. Existing rows get `NULL`
 (open), so the migration is safe on existing data.
 
@@ -155,8 +167,39 @@ boolean) also tells the banner *when* the group was closed. Existing rows get `N
 | `groups.get` (unchanged) | - | Already returns the whole `Group` row, so `closedAt` reaches the client with no change. |
 
 The rule lives in one pure module, `src/lib/group-closure.ts`, so it is unit-tested
-without a database and shared by every write path (including the receipt-scan flow,
-which also calls `createExpense`).
+without a database and shared by every write path.
+
+**Every path that writes expenses** (added after the AI review):
+
+| Path | How it is guarded |
+|---|---|
+| Create (form, receipt scan, direct API) | `createExpense` -> `assertGroupOpen`, plus the database trigger |
+| Edit | `updateExpense` -> `assertGroupOpen` + expense must belong to `groupId`, plus the trigger |
+| Delete | `deleteExpense` -> `assertGroupOpen` + one conditional `deleteMany` (`id`, `groupId`, `group.closedAt = null`) |
+| Recurring generation (`createRecurringExpenses`) | Query skips links whose group is closed, plus the trigger |
+| Any future or manual SQL write | The trigger (INSERT/UPDATE) |
+
+**Concurrency** (FR-06). The app check alone leaves a gap: a request could pass
+`assertGroupOpen`, then someone closes the group, then the request writes. The
+migration therefore also creates a `BEFORE INSERT OR UPDATE` trigger on `Expense`
+that reads the group row `FOR SHARE` and raises `GROUP_CLOSED` if it is closed.
+`FOR SHARE` makes the write wait for an in-progress close to commit and then see it.
+A close that has not started yet simply happens after the write. `toGroupClosedError`
+maps the trigger's error to the same `FORBIDDEN` response. Deletes use a single
+conditional `deleteMany` instead of a trigger, so that deleting a whole group can
+still cascade to its expenses.
+
+**Recurring expenses while closed.** Spliit has no scheduler: due occurrences are
+created lazily by `createRecurringExpenses()` each time a group's expenses are
+listed. While a group is closed, that query skips its links, so nothing is generated.
+On the first read after reopening, every missed occurrence is created at once, with
+its original date (for example, three weekly expenses after three weeks closed).
+Duplicates are prevented by the existing logic: each occurrence is created in a
+transaction that also sets `nextExpenseCreatedAt` on its link with a conditional
+update (`nextExpenseCreatedAt: null`), so a second concurrent pass fails and is
+rolled back. If the group is closed again during that pass, the trigger rejects the
+remaining inserts, the error is caught and logged, and the rest resume after the
+next reopen.
 
 **UI.**
 
@@ -193,16 +236,31 @@ straight away. Running it twice gives the same result.
 
 ## 5. AI review
 
-_To fill in: paste this plan into a second AI (for example ChatGPT) with the prompt
-"Review this feature plan for a Next.js/tRPC/Prisma app. Are the requirements
-testable and is anything missing?" and record its suggestions and what you changed._
+Reviewer: **ChatGPT** (a different AI from the one that wrote the plan), prompted:
+"Review this feature plan for a Next.js / tRPC / Prisma / PostgreSQL expense-sharing
+app (Spliit)... Are the functional requirements testable and complete? Is anything
+missing from the design? Give at most 5 concrete suggestions." Overall verdict:
+requirements, testability, API and data model "Good"; edge cases and concurrency
+"Needs improvement".
+
+| # | Suggestion (priority) | Decision and change |
+|---|---|---|
+| 1 | Define who may close/reopen; at least document the trade-off (Medium) | **Documented.** Spliit has no accounts, so an owner role is out of scope; the trade-off is explained under *Out of scope*. |
+| 2 | Race between closing and creating an expense (High) | **Applied.** New FR-06. The migration adds a `FOR SHARE` trigger on `Expense`, deletes use one conditional `deleteMany`, and the trigger error maps to `FORBIDDEN`. Verified with two real Postgres sessions (section 6). |
+| 3 | More edge cases: zero expenses, repeated close/reopen, malformed ids, group id that does not match the expense (High) | **Applied.** Investigating this found a **real bypass**: `getExpense()` ignores `groupId`, so an open group's id could edit or delete a closed group's expense. Fixed in `updateExpense`/`deleteExpense`; FR-05 extended; tests added for the mismatch and for close/reopen/close. Closing a group with zero expenses needs no special case (`closeGroup` never reads expenses). |
+| 4 | Clarify recurring behaviour: catch-up, duplicates, trigger timing, close during generation (High) | **Documented** under *Recurring expenses while closed*, based on how `createRecurringExpenses()` already works. |
+| 5 | Database-level safeguard and a list of every write path (Medium) | **Applied.** The trigger is the database-level safeguard; the *Every path that writes expenses* table lists each path and its guard. An index on `closedAt` is not needed (it is only read by primary-key lookups). |
 
 ## 6. Test results
 
 Run on 2026-12-01 with Node 24 and PostgreSQL 17: `npm test` gave **46 suites,
 538 tests passed, 0 failed** (Spliit runs every test twice, once in
-America/Los_Angeles and once in Pacific/Auckland). `npm run check-types` passed.
-New tests: `src/lib/group-closure.test.ts` (6) and `src/lib/api-group-closure.test.ts` (8).
+America/Los_Angeles and once in Pacific/Auckland). `npm run check-types`, `npm run lint`
+(0 errors) and `npm run check-formatting` passed, and GitHub Actions CI is green.
+New tests: `src/lib/group-closure.test.ts` (8) and `src/lib/api-group-closure.test.ts` (14).
+
+After the AI review (section 5), the run was repeated on a freshly migrated database:
+**46 suites, 554 tests passed, 0 failed**.
 
 | Requirement | How it was tested | Result |
 |---|---|---|
@@ -211,4 +269,6 @@ New tests: `src/lib/group-closure.test.ts` (6) and `src/lib/api-group-closure.te
 | FR-03 Server rejects expense changes | Unit: `rejects creating / editing / deleting an expense with FORBIDDEN and writes nothing` (3 tests); `assertGroupOpen > throws a FORBIDDEN tRPC error`. Manual: submitting a new expense on the closed group shows the "Group is closed" toast and no expense is added; a direct `groups.expenses.delete` call returns `403 FORBIDDEN`. | Pass |
 | FR-04 Reopen a group | Unit: `reopens a closed group by clearing closedAt`; `expense writes on an open group > still creates the expense`. Manual: **Reopen group** in the banner -> banner disappears and the same expense saves. | Pass |
 | FR-05 Input validation | Unit: `rejects closing an already closed group with CONFLICT`, `rejects an unknown group with NOT_FOUND`, `closureConflictError` tests. Manual API calls: empty `groupId` -> `400 BAD_REQUEST` (zod), unknown id -> `404 NOT_FOUND`, already closed -> `409 CONFLICT`. | Pass |
+| FR-05 (mismatched ids) | Unit: `rejects deleting / editing an expense of another group`, `handles close, reopen, close in a row`. Manual API call: `groups.expenses.delete` with an open group's id and a closed group's expense id -> `404 NOT_FOUND`, expense kept. | Pass |
+| FR-06 No race with closing | Unit: `returns FORBIDDEN when the group is closed between the check and the delete`, `... when the database trigger rejects a create`, `toGroupClosedError` tests. Postgres, two real sessions: A runs `UPDATE "Group" SET "closedAt"=now()` and holds its transaction 3 s; B inserts an expense meanwhile -> B waits for A, then fails with `GROUP_CLOSED`. Direct `INSERT`/`UPDATE` on a closed group's expense also fail; an open group still accepts inserts; deleting a closed group still cascades to its expenses. | Pass |
 | NFR-01 No regressions | All 44 pre-existing suites still pass; `check-types` passes; open groups create expenses as before. | Pass |

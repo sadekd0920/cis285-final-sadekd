@@ -16,7 +16,7 @@ jest.mock('./prisma', () => ({
     expense: {
       create: jest.fn(),
       update: jest.fn(),
-      delete: jest.fn(),
+      deleteMany: jest.fn(),
       findUnique: jest.fn(),
     },
     group: { findUnique: jest.fn(), updateMany: jest.fn() },
@@ -31,7 +31,7 @@ jest.mock('./random', () => ({
 
 const mocked = prisma as unknown as {
   activity: { create: jest.Mock }
-  expense: Record<'create' | 'update' | 'delete' | 'findUnique', jest.Mock>
+  expense: Record<'create' | 'update' | 'deleteMany' | 'findUnique', jest.Mock>
   group: { findUnique: jest.Mock; updateMany: jest.Mock }
 }
 
@@ -85,7 +85,7 @@ describe('expense writes on a closed group', () => {
     await expect(deleteExpense('g1', 'e1')).rejects.toMatchObject({
       code: 'FORBIDDEN',
     })
-    expect(mocked.expense.delete).not.toHaveBeenCalled()
+    expect(mocked.expense.deleteMany).not.toHaveBeenCalled()
     expect(mocked.activity.create).not.toHaveBeenCalled()
   })
 })
@@ -99,6 +99,88 @@ describe('expense writes on an open group', () => {
       createExpense(formValues, 'g1', undefined, 'new-expense'),
     ).resolves.toEqual({ id: 'new-expense' })
     expect(mocked.expense.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('deletes with one conditional statement (same group, group still open)', async () => {
+    mocked.group.findUnique.mockResolvedValue(openGroup)
+    mocked.expense.findUnique.mockResolvedValue({ id: 'e1', groupId: 'g1' })
+    mocked.expense.deleteMany.mockResolvedValue({ count: 1 })
+
+    await deleteExpense('g1', 'e1')
+
+    expect(mocked.expense.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'e1', groupId: 'g1', group: { closedAt: null } },
+    })
+    expect(mocked.activity.create).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Edge cases suggested by the AI review of the feature plan.
+describe('edge cases', () => {
+  it('rejects deleting an expense of another group (open group id, closed group expense)', async () => {
+    mocked.group.findUnique.mockResolvedValue(openGroup)
+    mocked.expense.findUnique.mockResolvedValue({
+      id: 'e9',
+      groupId: 'closed-group',
+    })
+
+    await expect(deleteExpense('g1', 'e9')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+    expect(mocked.expense.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects editing an expense of another group', async () => {
+    mocked.group.findUnique.mockResolvedValue(openGroup)
+    mocked.expense.findUnique.mockResolvedValue({
+      id: 'e9',
+      groupId: 'closed-group',
+      recurrenceRule: 'NONE',
+    })
+
+    await expect(updateExpense('g1', 'e9', formValues)).rejects.toThrow(
+      'Invalid expense ID',
+    )
+    expect(mocked.expense.update).not.toHaveBeenCalled()
+  })
+
+  it('returns FORBIDDEN when the group is closed between the check and the delete', async () => {
+    mocked.group.findUnique
+      .mockResolvedValueOnce(openGroup) // the check: still open
+      .mockResolvedValueOnce(closedGroup) // after the delete matched nothing
+    mocked.expense.findUnique.mockResolvedValue({ id: 'e1', groupId: 'g1' })
+    mocked.expense.deleteMany.mockResolvedValue({ count: 0 })
+
+    await expect(deleteExpense('g1', 'e1')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    })
+    expect(mocked.activity.create).not.toHaveBeenCalled()
+  })
+
+  it('returns FORBIDDEN when the database trigger rejects a create (close race)', async () => {
+    mocked.group.findUnique.mockResolvedValue(openGroup)
+    mocked.expense.create.mockRejectedValue(
+      new Error('GROUP_CLOSED: group g1 is closed'),
+    )
+
+    await expect(createExpense(formValues, 'g1')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    })
+  })
+
+  it('handles close, reopen, close in a row', async () => {
+    mocked.group.updateMany.mockResolvedValue({ count: 1 })
+
+    await closeGroup('g1')
+    await reopenGroup('g1')
+    await closeGroup('g1')
+
+    const wheres = mocked.group.updateMany.mock.calls.map(([a]) => a.where)
+    expect(wheres).toEqual([
+      { id: 'g1', closedAt: null },
+      { id: 'g1', closedAt: { not: null } },
+      { id: 'g1', closedAt: null },
+    ])
   })
 })
 

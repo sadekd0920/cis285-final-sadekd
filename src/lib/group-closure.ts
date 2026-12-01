@@ -22,6 +22,19 @@ export function assertGroupOpen(group: ClosableGroup): void {
 }
 
 /**
+ * The database trigger from migration 20261201000000_add_group_closed_at
+ * rejects expense writes in a closed group with a "GROUP_CLOSED" message. That
+ * only happens when the group is closed between `assertGroupOpen` and the write;
+ * this turns it into the same FORBIDDEN error. Other errors pass through.
+ */
+export function toGroupClosedError(error: unknown): unknown {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.includes('GROUP_CLOSED')
+    ? new TRPCError({ code: 'FORBIDDEN', message: GROUP_CLOSED_MESSAGE })
+    : error
+}
+
+/**
  * Explains why a close or reopen request changed nothing, given the group as it
  * is now (or null if it does not exist).
  */
