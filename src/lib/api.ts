@@ -4,6 +4,7 @@ import {
   RecurrenceRule,
   RecurringExpenseLink,
 } from '@/generated/prisma/client'
+import { assertGroupOpen, closureConflictError } from '@/lib/group-closure'
 import { prisma } from '@/lib/prisma'
 import { randomId } from '@/lib/random'
 import { nextRecurringDate, usesAnchorDay } from '@/lib/recurrence'
@@ -44,6 +45,7 @@ export async function createExpense(
 ): Promise<Expense> {
   const group = await getGroup(groupId)
   if (!group) throw new Error(`Invalid group ID: ${groupId}`)
+  assertGroupOpen(group)
 
   for (const participant of [
     expenseFormValues.paidBy,
@@ -117,6 +119,10 @@ export async function deleteExpense(
   expenseId: string,
   participantId?: string,
 ) {
+  const group = await getGroup(groupId)
+  if (!group) throw new Error(`Invalid group ID: ${groupId}`)
+  assertGroupOpen(group)
+
   const existingExpense = await getExpense(groupId, expenseId)
   await logActivity(groupId, ActivityType.DELETE_EXPENSE, {
     participantId,
@@ -174,6 +180,24 @@ export async function restoreGroup(groupId: string, participantId?: string) {
   await logActivity(groupId, ActivityType.RESTORE_GROUP, { participantId })
 }
 
+// Closing a group (CIS 285 F1). Each is a single conditional update, so two
+// concurrent requests cannot both succeed.
+export async function closeGroup(groupId: string) {
+  const { count } = await prisma.group.updateMany({
+    where: { id: groupId, closedAt: null },
+    data: { closedAt: new Date() },
+  })
+  if (count === 0) throw closureConflictError(await getGroup(groupId), 'close')
+}
+
+export async function reopenGroup(groupId: string) {
+  const { count } = await prisma.group.updateMany({
+    where: { id: groupId, closedAt: { not: null } },
+    data: { closedAt: null },
+  })
+  if (count === 0) throw closureConflictError(await getGroup(groupId), 'reopen')
+}
+
 export async function getGroupExpensesParticipants(groupId: string) {
   const [payers, paidFor] = await Promise.all([
     prisma.expense.findMany({
@@ -216,6 +240,7 @@ export async function updateExpense(
 ) {
   const group = await getGroup(groupId)
   if (!group) throw new Error(`Invalid group ID: ${groupId}`)
+  assertGroupOpen(group)
 
   const existingExpense = await getExpense(groupId, expenseId)
   if (!existingExpense) throw new Error(`Invalid expense ID: ${expenseId}`)
@@ -564,6 +589,9 @@ async function createRecurringExpenses() {
         nextExpenseDate: {
           lte: utcDateFromLocal,
         },
+        // A closed group gets no new expenses; the missed occurrences are
+        // created once it is reopened.
+        currentFrameExpense: { group: { closedAt: null } },
       },
       include: {
         currentFrameExpense: {

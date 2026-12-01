@@ -5,6 +5,7 @@ import { useToast } from '@/components/ui/use-toast'
 import { trpc } from '@/trpc/client'
 import { useTranslations } from 'next-intl'
 import { PropsWithChildren, useEffect } from 'react'
+import { ClosedGroupNotice } from './closed-group-notice'
 import { CurrentGroupProvider } from './current-group-context'
 import { GroupHeader } from './group-header'
 import { SaveGroupLocally } from './save-recent-group'
@@ -44,6 +45,7 @@ export function GroupLayoutClient({
     <CurrentGroupProvider {...props}>
       <GroupHeader />
       <DeleteGroupNotice />
+      <ClosedGroupNotice />
       {children}
       <SaveGroupLocally />
     </CurrentGroupProvider>

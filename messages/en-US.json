@@ -181,6 +181,23 @@
       "description": "It may already have been restored, or its deletion date has passed. Reload the page to see its current state."
     }
   },
+  "ClosedGroup": {
+    "bannerTitle": "Closed",
+    "bannerDescription": "This group was closed on {date}. Expenses can no longer be added, edited or deleted.",
+    "cardTitle": "Close group",
+    "cardDescriptionOpen": "Closing the group freezes its expenses: nobody can add, edit or delete an expense until it is reopened. Balances and stats stay visible.",
+    "cardDescriptionClosed": "This group is closed. Reopen it to change its expenses again.",
+    "close": "Close group",
+    "reopen": "Reopen group",
+    "ErrorToast": {
+      "title": "Could not update the group",
+      "description": "It may already have been closed or reopened. Reload the page to see its current state."
+    },
+    "RejectedToast": {
+      "title": "Group is closed",
+      "generic": "Could not save the expense"
+    }
+  },
   "ExpenseForm": {
     "Income": {
       "create": "Create income",

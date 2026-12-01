@@ -24,6 +24,9 @@ model Group {
   activities   Activity[]
   createdAt    DateTime      @default(now())
   deleteAt     DateTime?
+  // Set while the group is closed (CIS 285 F1). Null means open. A closed
+  // group rejects new, edited and deleted expenses (src/lib/group-closure.ts).
+  closedAt     DateTime?
 }
 
 model Participant {
